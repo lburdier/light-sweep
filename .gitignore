@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+*.blend1
+dist/
+tests/out/
+
+# the demo film, the reel and the site: made here, published elsewhere
+*.mp4
+/*.jpg
+sons/
+post/
+outils/
+tests/reel_*.py
+tests/breakdown_*.py
+tests/demo_*.py
+tests/clean_materials.py

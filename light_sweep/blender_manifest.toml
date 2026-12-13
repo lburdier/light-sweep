@@ -1,0 +1,11 @@
+schema_version = "1.0.0"
+
+id = "light_sweep"
+version = "1.0.0"
+name = "Light Sweep"
+tagline = "A dark car studio, moving light and camera cuts, in one click"
+maintainer = "Lucas Burdier"
+type = "add-on"
+tags = ["Lighting", "Geometry Nodes", "Render"]
+blender_version_min = "4.3.0"
+license = ["SPDX:GPL-3.0-or-later"]
