@@ -5,8 +5,10 @@ For each target: one click, then the softbox and the bars must exist around the 
 and stand still with Sweep off, the backdrop must lie on the floor under the target with its glow on the far side from
 the camera. In the red studio the glow must drift with the frame and follow the camera when it moves; in the black
 studio it must stand still. The rim light must sit above the target. Camera Move and Camera Sequence must film the
-target and leave nothing behind when they are taken away. Refit and Remove must work. With --render, a few Cycles
-stills per target."""
+target and leave nothing behind when they are taken away. The presets of Studio Noir must put their lamps where the
+camera needs them (rims behind the target, one on each side; edge lamps on the side asked for), bring them up over
+the glide, follow the camera, and give the other looks their lights back. Refit and Remove must work. With --render,
+a few Cycles stills per target."""
 import math
 import os
 import sys
@@ -17,7 +19,7 @@ from mathutils import Matrix, Vector
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import light_sweep as ls                                                     # noqa: E402
-from light_sweep import core, shots                                          # noqa: E402
+from light_sweep import core, noir, shots                                    # noqa: E402
 
 A = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 opt = lambda k, d: type(d)(A[A.index(k) + 1]) if k in A else d
@@ -362,6 +364,90 @@ def run(kind):
     check(core.get_input(bm, core.input_id(bm.node_group, "Duration")) == duration_before and sc.render.use_motion_blur == blur_before,
           "the studio and the motion blur are as they were")
     sc.frame_set(FRAMES[0])
+
+    # studio noir
+    lamps = core.part_of(target, "noir")
+    check(lamps is not None and lamps.name.endswith("Sweep Noir") and not lamps.visible_camera,
+          "the studio has a fourth object for the lamps of Studio Noir, hidden from the camera")
+    check(lamps.light_linking.receiver_collection is not None and stage.name not in lamps.light_linking.receiver_collection.objects,
+          "they light the target and not the floor: the mirror does not show them")
+    check(world_box(lamps) is None, "outside Studio Noir they are off")
+    nm = core.part_modifier(target, "noir")
+    flat = lambda v: Vector((v.x, v.y, 0.0))
+
+    def cards(obj):
+        """(centre, height, greatest strength) of every card of a light object, in world space."""
+        got = world_box(obj)
+        if got is None:
+            return []
+        ev = got[3]
+        pts = [ev.matrix_world @ v.co for v in ev.data.vertices]
+        power = [d.value for d in ev.data.attributes["ls_strength"].data]
+        return [(sum(pts[i:i + 4], Vector()) / 4, max(p.z for p in pts[i:i + 4]) - min(p.z for p in pts[i:i + 4]), max(power[i:i + 4]))
+                for i in range(0, len(pts), 4)]
+
+    def sides(camera):
+        away = flat(centre - camera.matrix_world.translation).normalized()
+        return away, Vector((-away.y, away.x, 0.0))
+
+    r = bpy.ops.light_sweep.noir(preset='CONTOUR', start=FRAMES[0], frames=20, loop=False)
+    check(r == {'FINISHED'} and core.look_of(target) == 'NOIR', "a preset of Studio Noir switches the studio to the noir look")
+    check(core.get_input(sm, core.input_id(sm.node_group, "Follow Camera")) and core.get_input(sm, core.input_id(sm.node_group, "Roughness")) < 0.1
+          and core.get_input(sm, core.input_id(sm.node_group, "Wall Roughness")) > 0.5, "noir look: a mirror floor, a rough wall, a halo that follows the camera")
+    sc.frame_set(FRAMES[0])
+    dark = cards(lamps)
+    sc.frame_set(FRAMES[0] + 20)
+    lit = cards(lamps)
+    check(len(lit) == 3, f"Contour: two rims and a top line ({len(lit)} lamps)")
+    check(max(c[2] for c in dark) < 1e-6 and min(c[2] for c in lit) > 1.0, "the lamps come up over the glide")
+    away, left = sides(sc.camera)
+    tall = [c for c in lit if c[1] > 0.3 * tsize]
+    check(len(tall) == 2 and all((c[0] - centre).dot(away) > 0 for c in tall)
+          and (tall[0][0] - centre).dot(left) * (tall[1][0] - centre).dot(left) < 0, "the rims stand behind the target, one on each side of the picture")
+    check(any(c[0].z > thi.z and c[1] < 0.3 * tsize for c in lit), "the top line is a lamp above the target")
+    check(world_box(bars) is None and world_box(soft) is None, "the bars, the red rim and the softbox are off in Contour")
+    sc.camera.matrix_world = flip @ old
+    bpy.context.view_layer.update()
+    away2, _left2 = sides(sc.camera)
+    tall = [c for c in cards(lamps) if c[1] > 0.3 * tsize]
+    check(len(tall) == 2 and all((c[0] - centre).dot(away2) > 0 for c in tall), "when the camera goes round, the rims move to stay behind the target")
+    sc.camera.matrix_world = old
+    bpy.context.view_layer.update()
+    bpy.ops.light_sweep.noir(preset='EDGES', side='LEFT', start=FRAMES[0], frames=20, loop=False)
+    sc.frame_set(FRAMES[0] + 20)
+    got = cards(lamps)
+    low = [c for c in got if c[0].z < thi.z]
+    check(len(got) == 2 and len(low) == 1 and (low[0][0] - centre).dot(left) > 0, "Edges on the left: one thin lamp on the left of the camera, one above")
+    bpy.ops.light_sweep.noir(preset='SILHOUETTE', start=FRAMES[0], frames=20)
+    sc.frame_set(FRAMES[0])
+    dg = bpy.context.evaluated_depsgraph_get()
+    halo0 = max(d.value for d in stage.evaluated_get(dg).data.attributes["ls_wall"].data)
+    sc.frame_set(FRAMES[0] + 20)
+    dg = bpy.context.evaluated_depsgraph_get()
+    halo1 = max(d.value for d in stage.evaluated_get(dg).data.attributes["ls_wall"].data)
+    check(world_box(lamps) is None and halo0 < 1e-6 and halo1 > 0.5, f"Silhouette: no lamp, a halo that comes up ({halo0:.2f} then {halo1:.2f})")
+    hot4, _ = hotspot()
+    cam4 = sc.camera.matrix_world.translation
+    check((hot4 - cam4).length > (centre - cam4).length + 0.2 * tsize, "the halo is behind the target")
+    r = bpy.ops.light_sweep.shots(sequence='NOIR', start=FRAMES[0])
+    marks = sorted(m.frame for m in sc.timeline_markers if m.name.startswith(shots.MARK))
+    check(r == {'FINISHED'} and len(marks) == len(shots.SEQUENCES['NOIR']), f"the Noir sequence has a marker per shot ({len(marks)})")
+    keyed = [fc for _c, fc in shots._modifier_curves(lamps)]
+    check(len(keyed) > 10 and all(k.interpolation == 'CONSTANT' for fc in keyed for k in fc.keyframe_points),
+          f"the lamps are keyed at the cuts, held ({len(keyed)} curves)")
+    sc.frame_set(marks[2] - 1)                                               # the end of the three-quarter shot: lines and rims
+    check(len(cards(lamps)) == 5 and min(c[2] for c in cards(lamps)) > 1.0, "second shot: three edge lamps and two rims, fully on")
+    sc.frame_set(marks[2] + 2)
+    check(not core.get_input(nm, core.input_id(nm.node_group, "Auto Focus")), "in a sequence the lamps stand round what each shot aims at")
+    bpy.ops.light_sweep.shots_clear()
+    check(not shots._modifier_curves(lamps) and core.get_input(nm, core.input_id(nm.node_group, "Auto Focus")),
+          "Clear Sequence takes the keys of the lamps away")
+    bpy.ops.light_sweep.look(look='BLACK')
+    sc.frame_set(FRAMES[0])
+    got = world_box(bars)
+    check(world_box(lamps) is None and got is not None and got[2] == 16 and world_box(soft) is not None,
+          "back in the black studio: the lamps of Studio Noir are off, the softbox, the bars and the rim light are back")
+    check(set(noir.PRESETS) == {k for k, _n, _t in noir.ITEMS}, "every preset has its button")
 
     target.scale *= 2.0
     bpy.ops.light_sweep.refit()

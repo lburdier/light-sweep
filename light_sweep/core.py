@@ -4,9 +4,12 @@ curves up into a wall, lit red behind the object and fading to black around it. 
 and breathes, and a red rim light above and behind the object follows it. In the black studio nothing of that moves:
 one wall glows, and from the other sides the object stands in the dark. A big softbox above the object gives broad
 white highlights, and soft white light bars sweep over it and along its sides, in a loop. The lights can come up from
-black (a reveal), and Camera Move animates the camera round what it looks at.
+black (a reveal), and Camera Move animates the camera round what it looks at. Studio Noir is the fourth look, almost
+without colour: a mirror floor, a white halo behind the object, and lamps that stand where the camera needs them:
+long thin ones that draw a line of light along every edge, tall narrow ones behind the object that rim its outline,
+and a large soft one that wipes over a surface as it comes on (see noir.py for the presets).
 
-Everything is Geometry Nodes. The add-on adds three mesh objects next to the target:
+Everything is Geometry Nodes. The add-on adds four mesh objects next to the target:
   <target> Sweep Lights  the softbox above the target. Invisible to the camera, it casts no shadow: only its light and
                          its reflections are seen. By default it is light-linked to the target, so the backdrop keeps
                          its own red; in the white look it also lights the backdrop, for the real shadow of the target.
@@ -18,7 +21,11 @@ Everything is Geometry Nodes. The add-on adds three mesh objects next to the tar
                          emission, worked out per pixel from the distance to the glow, with a soft contact shadow
                          under the target. It is invisible to diffuse light: it shows in reflections, it does not
                          flood the target red.
-All three are parented to the target (they follow it) and work in a frame fitted to it: standing on the world floor under
+  <target> Sweep Noir    the lamps of Studio Noir: contour, edge and veil lamps, placed round what the camera looks
+                         at (in front of it, to its left, behind its subject) and not round the world. Light-linked
+                         to the target and hidden from the camera: neither the camera nor the mirror floor sees them,
+                         only their reflections on the target exist. Empty in the other looks.
+All four are parented to the target (they follow it) and work in a frame fitted to it: standing on the world floor under
 it, Z up, turned to the smallest rectangle around its footprint, Y along its long side, with no scale. Every distance
 is a share of the target's size, so one set of defaults works on a ring or a truck. Everything that moves reads the
 scene frame: no keyframes."""
@@ -28,13 +35,16 @@ import bpy
 import numpy as np
 from mathutils import Matrix, Vector
 
-LIGHTS_GROUP, STAGE_GROUP, GROUP_VERSION = "Light Sweep Lights", "Light Sweep Stage", 6
+LIGHTS_GROUP, STAGE_GROUP, NOIR_GROUP, GROUP_VERSION = "Light Sweep Lights", "Light Sweep Stage", "Light Sweep Noir", 7
 LIGHT_MATERIAL, BACKDROP_MATERIAL = "Light Sweep Light", "Light Sweep Backdrop"
 COLLECTION, WORLD, COMPOSITING = "Light Sweep", "Light Sweep World", "Light Sweep Bloom"
 RED = (1.0, 0.02, 0.025, 1.0)
 TAG = "light_sweep_for"           # custom property on the objects the add-on makes: the name of their target
 MUTED = "light_sweep_muted"       # on lights the add-on turned off for the render: the name of the target
-PART = "light_sweep_part"         # on the three objects of a studio: "softbox", "bars" or "stage"
+PART = "light_sweep_part"         # on the four objects of a studio: "softbox", "bars", "stage" or "noir"
+LOOK = "light_sweep_look"         # on the stage: the look it wears (a key of LOOKS)
+COLD = (0.92, 0.95, 1.0, 1.0)     # the white of Studio Noir, a little cold
+NOIR_LAMPS = ("Contour Left", "Contour Right", "Edge Left", "Edge Right", "Edge Top", "Veil")
 PIVOT = "light_sweep_pivot"       # on the empty a camera move hangs the camera on: the name of the target
 REST = "light_sweep_rest"         # on that camera: what it was before the move (world matrix, depth of field)
 SHOTS = "light_sweep_shots"       # on the camera of a camera sequence: the name of the target
@@ -471,6 +481,170 @@ def lights_group():
     return g
 
 
+# ------------------------------------------------------------------ the lamps of Studio Noir
+def noir_group():
+    """Contour, edge and veil lamps, placed round what the camera looks at. `d` is the way the camera looks, flat on
+    the floor, and `g` its left: every lamp stands at focus + d * along + g * across, at a height of its own. They glide
+    with the scene frame (or stand at Position), and come up over the first part of the glide."""
+    b, g_ = new_group(NOIR_GROUP)
+    if b is None:
+        return g_
+    S = b.socket
+    S("Size", 'NodeSocketVector', (2.0, 4.5, 1.3), tip="Width, length and height of the target, filled in by the add-on (Refit)")
+    S("Camera", 'NodeSocketObject', tip="The lamps stand round what this camera looks at: in front of it, to its left, behind its subject")
+    S("Follow Camera", 'NodeSocketBool', True,
+      tip="The lamps turn round the target with the camera: every angle gets its own light. Off: they stand still, at Angle")
+    S("Angle", 'NodeSocketFloat', 0.0, -1000.0, 1000.0, 'ANGLE', "The way the lamps face when they do not follow the camera")
+    S("Auto Focus", 'NodeSocketBool', True,
+      tip="The lamps stand round the point of the target the camera aims at. Off: round Focus")
+    S("Focus", 'NodeSocketVector', (0.0, 0.0, 0.5),
+      tip="The point the lamps stand round when Auto Focus is off: x in half widths, y in half lengths, z in heights of the target")
+    S("Strength", 'NodeSocketFloat', 1.0, 0.0, 1000.0, tip="Scales every lamp of Studio Noir")
+    S("Color", 'NodeSocketColor', COLD, tip="Colour of the lamps")
+    S("Contour Left", 'NodeSocketBool', False, tip="A tall narrow lamp behind the target, on the left of the picture: a rim of light on that side of its outline")
+    S("Contour Right", 'NodeSocketBool', False, tip="A tall narrow lamp behind the target, on the right of the picture: a rim of light on that side of its outline")
+    S("Contour Strength", 'NodeSocketFloat', 45.0, 0.0, 100000.0, tip="Emission strength of the contour lamps")
+    S("Contour Width", 'NodeSocketFloat', 0.05, 0.001, 10.0, tip="Width of a contour lamp, in target lengths. Narrower: a thinner rim")
+    S("Contour Size", 'NodeSocketFloat', 0.62, 0.01, 100.0, tip="How tall a contour lamp is, in target lengths")
+    S("Contour Height", 'NodeSocketFloat', 0.5, -100.0, 100.0, tip="Height of the foot of the contour lamps, in target heights")
+    S("Contour Spread", 'NodeSocketFloat', 0.6, 0.0, 100.0, tip="How far to each side the contour lamps start, in target lengths")
+    S("Contour Back", 'NodeSocketFloat', 0.95, -100.0, 100.0, tip="How far behind what the camera looks at they stand, in target lengths")
+    S("Contour Glide", 'NodeSocketFloat', 0.15, -100.0, 100.0, tip="How far they slide towards the middle during the glide, in target lengths")
+    S("Edge Left", 'NodeSocketBool', False, tip="A long, very thin lamp on the left of the camera: a sharp line of light along the edges that face it")
+    S("Edge Right", 'NodeSocketBool', False, tip="A long, very thin lamp on the right of the camera: a sharp line of light along the edges that face it")
+    S("Edge Top", 'NodeSocketBool', False, tip="A long, very thin lamp above and behind the target, across the picture: a line of light along its top edges")
+    S("Edge Strength", 'NodeSocketFloat', 120.0, 0.0, 100000.0, tip="Emission strength of the edge lamps")
+    S("Edge Thickness", 'NodeSocketFloat', 0.015, 0.0005, 10.0, tip="Width of an edge lamp, in target lengths. Thinner: a sharper line")
+    S("Edge Length", 'NodeSocketFloat', 1.3, 0.01, 100.0, tip="Length of an edge lamp, in target lengths")
+    S("Edge Height", 'NodeSocketFloat', 0.45, -100.0, 100.0, tip="Height of the side edge lamps at the start of the glide, in target heights")
+    S("Edge Distance", 'NodeSocketFloat', 1.0, 0.0, 100.0, tip="How far from what the camera looks at the side edge lamps stand, in target lengths")
+    S("Edge Turn", 'NodeSocketFloat', 0.0, -1000.0, 1000.0, 'ANGLE',
+      "Turns the side edge lamps round the target. 0: beside it, along the way the camera looks (the lines of a three-quarter view). "
+      "90: on the side of the camera, across the picture (the lines of a profile)")
+    S("Edge Glide", 'NodeSocketFloat', 0.3, -100.0, 100.0, tip="How far the side edge lamps rise during the glide, in target heights: their line climbs the bodywork")
+    S("Top Height", 'NodeSocketFloat', 0.3, 0.0, 100.0, tip="Gap between the top of the target and the top edge lamp, in target lengths")
+    S("Top Glide", 'NodeSocketFloat', 0.35, -100.0, 100.0, tip="How far the top edge lamp travels towards the camera during the glide, in target lengths")
+    S("Veil", 'NodeSocketBool', False, tip="A large soft lamp above the target: it comes on as it slides from behind it towards the camera, and wipes over a bonnet or a wing")
+    S("Veil Strength", 'NodeSocketFloat', 12.0, 0.0, 100000.0, tip="Emission strength of the veil, at its centre")
+    S("Veil Side", 'NodeSocketFloat', 1.0, -1.0, 1.0, tip="Which side the veil leans to: 1 the left of the camera, -1 its right, 0 straight above")
+    S("Veil Size", 'NodeSocketFloat', 0.7, 0.01, 100.0, tip="Side of the veil, in target lengths")
+    S("Veil Height", 'NodeSocketFloat', 0.5, -100.0, 100.0, tip="How far above what the camera looks at the veil hangs, in target lengths")
+    S("Veil Back", 'NodeSocketFloat', 0.55, -100.0, 100.0, tip="How far behind what the camera looks at the veil starts, in target lengths")
+    S("Veil Glide", 'NodeSocketFloat', 0.7, -100.0, 100.0, tip="How far the veil slides towards the camera during the glide, in target lengths")
+    S("Glide", 'NodeSocketBool', True, tip="The lamps slide and come up with the scene frame. Off: they stand at Position, fully on")
+    S("Position", 'NodeSocketFloat', 1.0, 0.0, 1.0, 'FACTOR', "Where the lamps stand on their glide when they do not move: 0 at its start, 1 at its end")
+    S("Start Frame", 'NodeSocketInt', 1, -100000, 100000, tip="Frame where the glide starts")
+    S("Duration", 'NodeSocketInt', 36, 2, 100000, tip="Frames for one glide: lower is faster")
+    S("Loop", 'NodeSocketBool', True, tip="The glide starts again when it is over. Off: the lamps stay at the end of it")
+    S("Rise", 'NodeSocketFloat', 0.25, 0.0, 1.0, 'FACTOR', "The share of the glide over which the contour and edge lamps come up from black")
+
+    b.section("Time", 0, 0)
+    clock = b.N.new("GeometryNodeInputSceneTime").outputs["Frame"]
+    raw = b.M('DIVIDE', b.M('SUBTRACT', clock, b.IN("Start Frame")), b.M('MAXIMUM', b.IN("Duration"), 1.0))
+    phase = b.switch('FLOAT', b.IN("Loop"), b.clamp(raw, 0.0, 1.0), b.M('FRACT', raw))
+    u = b.ramp(b.switch('FLOAT', b.IN("Glide"), b.IN("Position"), phase), 0.0, 1.0)                        # eased: no jerk at either end
+    wrap = b.switch('FLOAT', b.IN("Loop"), 1.0, b.ramp(phase, 1.0, 0.86))                                  # no jump when the glide wraps round
+    up = b.M('MULTIPLY', b.ramp(b.M('DIVIDE', phase, b.M('MAXIMUM', b.IN("Rise"), 1e-3)), 0.0, 1.0), wrap)
+    on = b.M('MULTIPLY', b.switch('FLOAT', b.IN("Glide"), 1.0, up), b.IN("Strength"))
+    veil_on = b.M('MULTIPLY', b.switch('FLOAT', b.IN("Glide"), 1.0, b.M('MULTIPLY', b.ramp(phase, 0.0, 0.6), wrap)), b.IN("Strength"))
+
+    # what the camera looks at, and the way it looks, in the frame of the studio
+    b.section("Camera, focus", 1, 0)
+    W, L, H = b.size()
+    cam = b.N.new("GeometryNodeObjectInfo")
+    cam.transform_space = 'RELATIVE'
+    b.LK(b.IN("Camera"), cam.inputs["Object"])
+    eye = cam.outputs["Location"]
+    axis = b.N.new("FunctionNodeRotateVector")
+    axis.inputs["Vector"].default_value = (0.0, 0.0, -1.0)
+    b.LK(cam.outputs["Rotation"], axis.inputs["Rotation"])
+    ahead = b.M('MAXIMUM', b.V('DOT_PRODUCT', b.V('SUBTRACT', b.xyz(0.0, 0.0, b.M('MULTIPLY', H, 0.5)), eye), axis.outputs[0]), 0.0)
+    nx, ny, nz = b.split(b.V('ADD', eye, b.V('SCALE', axis.outputs[0], scale=ahead)))                      # the point of its axis nearest the target
+    hw, hl = b.M('MULTIPLY', W, 0.5), b.M('MULTIPLY', L, 0.5)
+    auto = b.xyz(b.clamp(nx, b.M('MULTIPLY', hw, -1.0), hw), b.clamp(ny, b.M('MULTIPLY', hl, -1.0), hl), b.clamp(nz, 0.0, H))
+    focus = b.switch('VECTOR', b.IN("Auto Focus"), b.V('MULTIPLY', b.IN("Focus"), b.xyz(hw, hl, H)), auto)
+    fx, fy, fz = b.split(focus)
+    ex, ey, _ = b.split(eye)
+    d = b.switch('VECTOR', b.IN("Follow Camera"), b.xyz(b.M('SINE', b.IN("Angle")), b.M('COSINE', b.IN("Angle")), 0.0),
+                 b.V('NORMALIZE', b.xyz(b.M('SUBTRACT', fx, ex), b.M('ADD', b.M('SUBTRACT', fy, ey), 1e-5), 0.0)))
+    dx, dy, _ = b.split(d)
+    g = b.xyz(b.M('MULTIPLY', dy, -1.0), dx, 0.0)                                                          # the left of the camera
+
+    def place(along, across, z):
+        """focus + d * along + g * across, at the height z."""
+        p = b.V('ADD', b.V('ADD', focus, b.V('SCALE', d, scale=along)), b.V('SCALE', g, scale=across))
+        x, y, _ = b.split(p)
+        return b.xyz(x, y, z)
+
+    def lamp(name, row, make):
+        """One card: `make` gives (width, length, where the fade starts across and along, strength, position, the way
+        its long side runs). It faces what the camera looks at. Its edges fade in the material, like the bars."""
+        b.section(name, row, 1, lit=True)
+        wide, long_, edge, strength, where, run = make()
+        card = b.N.new("GeometryNodeMeshGrid")
+        b.LK(wide, card.inputs["Size X"])
+        b.LK(long_, card.inputs["Size Y"])
+        card.inputs["Vertices X"].default_value = card.inputs["Vertices Y"].default_value = 2
+        geo = b.store(card.outputs["Mesh"], "ls_uv", 'FLOAT_VECTOR',
+                      b.V('DIVIDE', b.position(), b.xyz(b.M('MULTIPLY', wide, 0.5), b.M('MULTIPLY', long_, 0.5), 1.0)))
+        geo = b.store(geo, "ls_edge", 'FLOAT_VECTOR', edge)
+        geo = b.store(geo, "ls_strength", 'FLOAT', strength)
+        face = b.N.new("FunctionNodeAlignRotationToVector")
+        face.axis = 'Z'
+        b.LK(b.V('SUBTRACT', focus, where), face.inputs["Vector"])
+        turn = b.N.new("FunctionNodeAlignRotationToVector")
+        turn.axis, turn.pivot_axis = 'Y', 'Z'
+        b.LK(face.outputs[0], turn.inputs["Rotation"])
+        b.feed(turn.inputs["Vector"], run)
+        return b.switch('GEOMETRY', b.IN(name), None, b.transform(geo, where, turn.outputs[0]))
+
+    def contour(side):
+        def make():
+            W, L, H = b.size()
+            tall = b.M('MULTIPLY', b.IN("Contour Size"), L)
+            across = b.M('MULTIPLY', b.M('SUBTRACT', b.IN("Contour Spread"), b.M('MULTIPLY', b.IN("Contour Glide"), u)), L)
+            z = b.M('ADD', b.M('MULTIPLY', b.IN("Contour Height"), H), b.M('MULTIPLY', tall, 0.5))
+            return (b.M('MULTIPLY', b.IN("Contour Width"), L), tall, (0.3, 0.7, 0.0), b.M('MULTIPLY', b.IN("Contour Strength"), on),
+                    place(b.M('MULTIPLY', b.IN("Contour Back"), L), b.M('MULTIPLY', across, side), z), (0.0, 0.0, 1.0))
+        return make
+
+    def edge(side):
+        def make():
+            W, L, H = b.size()
+            turn_c, turn_s = b.M('COSINE', b.IN("Edge Turn")), b.M('SINE', b.IN("Edge Turn"))
+            far = b.M('MULTIPLY', b.IN("Edge Distance"), L)
+            slide = b.M('MULTIPLY', b.M('SUBTRACT', b.M('MULTIPLY', u, 0.3), 0.25), L)                    # it also creeps along itself
+            along = b.M('SUBTRACT', b.M('MULTIPLY', slide, turn_c), b.M('MULTIPLY', far, turn_s))
+            across = b.M('MULTIPLY', b.M('ADD', b.M('MULTIPLY', far, turn_c), b.M('MULTIPLY', slide, turn_s)), side)
+            z = b.M('MULTIPLY', b.M('ADD', b.IN("Edge Height"), b.M('MULTIPLY', b.IN("Edge Glide"), u)), H)
+            run = b.V('ADD', b.V('SCALE', d, scale=turn_c), b.V('SCALE', g, scale=b.M('MULTIPLY', turn_s, side)))
+            return (b.M('MULTIPLY', b.IN("Edge Thickness"), L), b.M('MULTIPLY', b.IN("Edge Length"), L), (0.4, 0.75, 0.0),
+                    b.M('MULTIPLY', b.IN("Edge Strength"), on), place(along, across, z), run)
+        return make
+
+    def top():
+        W, L, H = b.size()
+        along = b.M('MULTIPLY', b.M('SUBTRACT', 0.6, b.M('MULTIPLY', b.IN("Top Glide"), u)), L)
+        z = b.M('ADD', H, b.M('MULTIPLY', b.IN("Top Height"), L))
+        return (b.M('MULTIPLY', b.IN("Edge Thickness"), L), b.M('MULTIPLY', b.IN("Edge Length"), L), (0.4, 0.75, 0.0),
+                b.M('MULTIPLY', b.IN("Edge Strength"), on), place(along, 0.0, z), g)
+
+    def veil():
+        W, L, H = b.size()
+        side = b.M('MULTIPLY', b.IN("Veil Size"), L)
+        along = b.M('MULTIPLY', b.M('SUBTRACT', b.IN("Veil Back"), b.M('MULTIPLY', b.IN("Veil Glide"), u)), L)
+        z = b.M('ADD', fz, b.M('MULTIPLY', b.IN("Veil Height"), L))
+        return (side, side, (0.5, 0.5, 0.0), b.M('MULTIPLY', b.IN("Veil Strength"), veil_on),
+                place(along, b.M('MULTIPLY', b.M('MULTIPLY', L, 0.3), b.IN("Veil Side")), z), g)
+
+    lamps = [lamp("Contour Left", 0, contour(1.0)), lamp("Contour Right", 1, contour(-1.0)), lamp("Edge Left", 2, edge(1.0)),
+             lamp("Edge Right", 3, edge(-1.0)), lamp("Edge Top", 4, top), lamp("Veil", 5, veil)]
+    b.section("Join, colour, material", 2, 2)
+    geo = b.store(b.join(*lamps), "ls_color", 'FLOAT_COLOR', b.IN("Color"))
+    b.output(b.material(geo, light_material()))
+    return g_
+
+
 # ------------------------------------------------------------------ the stage: a red-lit cyclorama
 def stage_group():
     b, g = new_group(STAGE_GROUP)
@@ -495,7 +669,9 @@ def stage_group():
     S("Floor Glow", 'NodeSocketFloat', 0.9, 0.0, 10000.0, tip="Brightness of the red pool on the floor, around and behind the target")
     S("Floor Glow Size", 'NodeSocketFloat', 1.0, 0.01, 100.0, tip="Radius of the red pool on the floor, in target lengths")
     S("Contact Shadow", 'NodeSocketFloat', 0.85, 0.0, 1.0, 'FACTOR', "How dark the floor gets under the target")
-    S("Roughness", 'NodeSocketFloat', 0.45, 0.0, 1.0, 'FACTOR', "Roughness of the floor and the wall. 0: a mirror")
+    S("Roughness", 'NodeSocketFloat', 0.45, 0.0, 1.0, 'FACTOR', "Roughness of the floor. 0: a mirror")
+    S("Wall Roughness", 'NodeSocketFloat', 0.45, 0.0, 1.0, 'FACTOR',
+      "Roughness of the wall. Over a mirror floor, keep the wall rough: a mirror wall would show the back of the target")
     S("Distance", 'NodeSocketFloat', 1.3, 0.05, 100.0, tip="From the centre of the target to the wall, in target lengths")
     S("Wall Height", 'NodeSocketFloat', 3.0, 0.05, 100.0, tip="Height of the wall, in target lengths")
     S("Curve", 'NodeSocketFloat', 0.5, 0.0, 100.0, tip="Radius of the curve between the floor and the wall, in target lengths")
@@ -507,6 +683,12 @@ def stage_group():
     S("Pulse", 'NodeSocketFloat', 0.35, 0.0, 1.0, 'FACTOR', "How much the glow dims as it breathes, twice in each swing")
     S("Fade In", 'NodeSocketInt', 0, 0, 100000, tip="Frames for the glow to come up from black, from the start frame. 0: always on")
     S("Start Frame", 'NodeSocketInt', 1, -100000, 100000, tip="Frame where the fade in starts")
+    S("Grow", 'NodeSocketFloat', 0.0, 0.0, 0.95, 'FACTOR',
+      "How much smaller the wall glow starts when it fades in: it grows behind the target as it comes up")
+    S("Glow Falloff", 'NodeSocketFloat', 1.5, 0.1, 20.0,
+      tip="How fast the wall glow dies away from its core. 1.5: a long tail over the whole wall. 3: a halo, black a little further out")
+    S("Wall Sheen", 'NodeSocketFloat', 1.0, 0.0, 1.0, 'FACTOR',
+      "How much the wall mirrors. 0: a matt wall that only shows its glow, with no bright line where it meets a mirror floor")
 
     b.section("Sizes", 0, 0)
     W, L, H = b.size()
@@ -546,7 +728,9 @@ def stage_group():
     b.section("Glow, for the material", 1, 1, lit=True)
     W, L, H = b.size()
     px, py, pz = b.split(b.position())
-    r0, rp = lens("Glow Size"), lens("Floor Glow Size")
+    r0, rp = b.M('MULTIPLY', lens("Glow Size"), b.mix(1.0, rise, b.IN("Grow"))), lens("Floor Glow Size")
+    wall = b.ramp(pz, 0.0, b.M('MULTIPLY', Rc, 0.06))                         # 0 on the floor, 1 as soon as it curves up
+    rough = b.mix(b.IN("Roughness"), b.IN("Wall Roughness"), wall)
     gh = b.M('MULTIPLY', b.IN("Glow Height"), H)
     px_wall, px_pool = b.M('SUBTRACT', px, drift), b.M('SUBTRACT', px, b.M('MULTIPLY', drift, 0.6))
     geo = b.store(geo, "ls_rel", 'FLOAT_VECTOR', b.xyz(b.M('DIVIDE', px_wall, b.M('MULTIPLY', r0, 1.45)),   # wider than tall
@@ -557,8 +741,9 @@ def stage_group():
                                                         b.M('DIVIDE', pz, b.M('MULTIPLY', rp, 0.25))))   # it stays on the floor
     for name, kind, value in (("ls_wall", 'FLOAT', b.M('MULTIPLY', b.IN("Wall Glow"), breath)),
                               ("ls_floor", 'FLOAT', b.M('MULTIPLY', b.M('MULTIPLY', b.IN("Floor Glow"), b.mix(1.0, breath, 0.5)), rise)),
-                              ("ls_contact", 'FLOAT', b.IN("Contact Shadow")), ("ls_rough", 'FLOAT', b.IN("Roughness")),
-                              ("ls_paint", 'FLOAT', b.IN("Paint")),
+                              ("ls_contact", 'FLOAT', b.IN("Contact Shadow")), ("ls_rough", 'FLOAT', rough),
+                              ("ls_paint", 'FLOAT', b.IN("Paint")), ("ls_power", 'FLOAT', b.IN("Glow Falloff")),
+                              ("ls_sheen", 'FLOAT', b.mix(1.0, b.IN("Wall Sheen"), wall)),
                               ("ls_color", 'FLOAT_COLOR', b.IN("Color"))):
         geo = b.store(geo, name, kind, value)
     geo = b.material(geo, backdrop_material())
@@ -654,6 +839,8 @@ class Shader:
 
     def falloff(self, offset, power):
         """A bright core and a long tail: 1 / (1 + d^2)^power, d being the distance in glow radii."""
+        if not isinstance(power, (int, float)):
+            return self.M('POWER', self.M('ADD', 1.0, self.V('DOT_PRODUCT', offset, offset)), self.M('MULTIPLY', power, -1.0))
         return self.M('POWER', self.M('ADD', 1.0, self.V('DOT_PRODUCT', offset, offset)), -power)
 
     def emit(self, color, strength, under):
@@ -697,7 +884,7 @@ def backdrop_material():
     outside = sh.M('SQRT', sh.M('ADD', sh.M('MULTIPLY', out_x, out_x), sh.M('MULTIPLY', out_y, out_y)))
     clear = sh.M('MAXIMUM', sh.ramp(outside, 0.0, 0.7), sh.ramp(fz, 0.0, 0.15))      # 0 under the target, 1 away from it
     shade = sh.M('SUBTRACT', 1.0, sh.M('MULTIPLY', sh.attr("ls_contact", "Fac"), sh.M('SUBTRACT', 1.0, clear)))
-    wall = sh.M('MULTIPLY', sh.attr("ls_wall", "Fac"), sh.falloff(sh.attr("ls_rel", "Vector"), 1.5))
+    wall = sh.M('MULTIPLY', sh.attr("ls_wall", "Fac"), sh.falloff(sh.attr("ls_rel", "Vector"), sh.attr("ls_power", "Fac")))
     pool = sh.M('MULTIPLY', sh.M('MULTIPLY', sh.attr("ls_floor", "Fac"), sh.falloff(sh.attr("ls_pool", "Vector"), 2.0)), shade)
     bsdf = nodes.new("ShaderNodeBsdfPrincipled")
     paint = nodes.new("ShaderNodeMix")
@@ -708,6 +895,7 @@ def backdrop_material():
     sh.LK(sh.attr("ls_color", "Color"), sock(paint.inputs, "B_Color"))
     sh.LK(sock(paint.outputs, "Result_Color"), bsdf.inputs["Base Color"])
     sh.LK(sh.attr("ls_rough", "Fac"), bsdf.inputs["Roughness"])
+    sh.LK(sh.M('MULTIPLY', sh.attr("ls_sheen", "Fac"), 0.5), bsdf.inputs["Specular IOR Level"])
     sh.emit(sh.attr("ls_color", "Color"), sh.M('ADD', wall, pool), bsdf.outputs[0])
     return mat
 
@@ -1033,22 +1221,29 @@ def camera_move(context, target, orbit=math.radians(40.0), slide=0.0, push=0.8, 
 LOOKS = {
     # a studio that stands still: one wall glows red, and it does not move; from the other sides the target is in the dark
     'BLACK': {"Color": RED, "Paint": 0.0, "Wall Glow": 1.0, "Glow Size": 0.17, "Glow Height": 0.75, "Floor Glow": 0.3,
-              "Floor Glow Size": 0.7, "Contact Shadow": 0.85, "Roughness": 0.3, "Pulse": 0.0, "Glow Motion": False,
-              "Follow Camera": False},
+              "Floor Glow Size": 0.7, "Contact Shadow": 0.85, "Roughness": 0.3, "Wall Roughness": 0.3, "Pulse": 0.0,
+              "Glow Motion": False, "Follow Camera": False, "Grow": 0.0, "Glow Falloff": 1.5, "Wall Sheen": 1.0},
     # the glow is always behind the target, whatever the camera does, and it drifts and breathes
     'RED': {"Color": RED, "Paint": 0.0, "Wall Glow": 1.0, "Glow Size": 0.13, "Glow Height": 0.75, "Floor Glow": 0.9,
-            "Floor Glow Size": 1.0, "Contact Shadow": 0.85, "Roughness": 0.45, "Pulse": 0.35, "Glow Motion": True,
-            "Follow Camera": True},
+            "Floor Glow Size": 1.0, "Contact Shadow": 0.85, "Roughness": 0.45, "Wall Roughness": 0.45, "Pulse": 0.35,
+            "Glow Motion": True, "Follow Camera": True, "Grow": 0.0, "Glow Falloff": 1.5, "Wall Sheen": 1.0},
     'WHITE': {"Color": (0.9, 0.9, 0.9, 1.0), "Paint": 1.0, "Wall Glow": 0.75, "Glow Size": 1.2, "Glow Height": 1.0,
-              "Floor Glow": 0.45, "Floor Glow Size": 2.5, "Contact Shadow": 0.85, "Roughness": 0.9, "Pulse": 0.15, "Glow Motion": True,
-              "Follow Camera": True},
+              "Floor Glow": 0.45, "Floor Glow Size": 2.5, "Contact Shadow": 0.85, "Roughness": 0.9, "Wall Roughness": 0.9, "Pulse": 0.15,
+              "Glow Motion": True, "Follow Camera": True, "Grow": 0.0, "Glow Falloff": 1.5, "Wall Sheen": 1.0},
+    # Studio Noir: a mirror floor, a rough black wall, and a white halo that is always behind the target
+    'NOIR': {"Color": COLD, "Paint": 0.0, "Wall Glow": 1.6, "Glow Size": 0.34, "Glow Height": 1.05, "Floor Glow": 0.0,
+             "Floor Glow Size": 1.0, "Contact Shadow": 0.0, "Roughness": 0.04, "Wall Roughness": 0.85, "Pulse": 0.0,
+             "Glow Motion": False, "Follow Camera": True, "Grow": 0.0, "Glow Falloff": 3.0, "Wall Sheen": 0.0},
 }
 LOOK_LIGHTS = {                                                              # the bars stand further out on a white floor, or they burn it
     'BLACK': {"Strength": 12.0, "Side Distance": 0.2, "Rim Color": RED, "Rim Strength": 2.0, "Softbox Strength": 1.2, "Follow Camera": False},
     'RED': {"Strength": 12.0, "Side Distance": 0.2, "Rim Color": RED, "Rim Strength": 2.0, "Softbox Strength": 3.0, "Follow Camera": True},
     'WHITE': {"Strength": 8.0, "Side Distance": 0.6, "Rim Color": (0.9, 0.9, 0.9, 1.0), "Rim Strength": 1.0, "Softbox Strength": 3.0,
               "Follow Camera": True},
+    'NOIR': {"Strength": 12.0, "Side Distance": 0.2, "Rim Color": COLD, "Rim Strength": 1.0, "Softbox Strength": 1.0, "Follow Camera": True},
 }
+HALVES = {"softbox": {"Softbox": True}, "bars": {"Top Bar": True, "Left Bar": True, "Right Bar": True, "Rim": True},
+          "noir": {name: False for name in NOIR_LAMPS}, "stage": {"Fade In": 0}}   # what each object of the studio shows outside Studio Noir
 LIT = {'WHITE'}                                                              # looks where the softbox lights the backdrop: a real shadow
 
 
@@ -1059,6 +1254,12 @@ def apply_look(target, look):
     soft = part_of(target, "softbox")
     receivers = soft.light_linking.receiver_collection if soft else None
     painted = look in LIT
+    stage = part_of(target, "stage")
+    if stage is not None:
+        if stage.get(LOOK) == 'NOIR' and look != 'NOIR':                     # Studio Noir turned lights off: they come back
+            for part, values in HALVES.items():
+                set_part(target, part, values)
+        stage[LOOK] = look
     for o in rigs_of(target):
         m = sweep_modifier(o, LIGHTS_GROUP) if o.type == 'MESH' else None
         if m:
@@ -1089,7 +1290,7 @@ def far_angle(target, cam):
 
 def set_angle(target, angle):
     """Where the wall and the rim light stand when they do not follow the camera."""
-    for part in ("stage", "bars"):
+    for part in ("stage", "bars", "noir"):
         mod = part_modifier(target, part)
         if mod:
             set_input(mod, input_id(mod.node_group, "Angle"), angle)
@@ -1116,9 +1317,29 @@ def part_of(target, part):
     return next((o for o in rigs_of(target) if o.get(PART) == part), None)
 
 
+def group_of(part):
+    return {"stage": STAGE_GROUP, "noir": NOIR_GROUP}.get(part, LIGHTS_GROUP)
+
+
 def part_modifier(target, part):
     obj = part_of(target, part)
-    return sweep_modifier(obj, STAGE_GROUP if part == "stage" else LIGHTS_GROUP) if obj else None
+    return sweep_modifier(obj, group_of(part)) if obj else None
+
+
+def set_part(target, part, values):
+    """Sets inputs of one object of the studio of `target`, by name. True if that object exists."""
+    obj, mod = part_of(target, part), part_modifier(target, part)
+    if mod is None:
+        return False
+    for name, value in values.items():
+        set_input(mod, input_id(mod.node_group, name), value)
+    obj.update_tag()
+    return True
+
+
+def look_of(target):
+    stage = part_of(target, "stage")
+    return stage.get(LOOK) if stage is not None else None
 
 
 def _rig(name, group, target, matrix, coll, tag, part):
@@ -1148,20 +1369,22 @@ def create(context, target, light_only_target=True, world=True, camera=True, blo
     for name in ("Top Bar", "Left Bar", "Right Bar", "Rim"):                 # one group, two objects: each keeps its half
         set_input(om, input_id(om.node_group, name), False)
     set_input(bm, input_id(bm.node_group, "Softbox"), False)
-    for o in (soft, bars):
+    noir, nm = _rig(tag + " Sweep Noir", noir_group(), target, matrix, coll, tag, "noir")
+    noir.visible_transmission = False                                        # behind the target: not seen through its windows either
+    for o in (soft, bars, noir):
         o.visible_camera = o.visible_shadow = False                          # only their light and their reflections
         o.display_type = 'WIRE'
     stage, sm = _rig(tag + " Sweep Stage", stage_group(), target, matrix, coll, tag, "stage")
     stage.visible_shadow = False
     stage.visible_diffuse = False                                            # the red shows in reflections, it does not flood the object
-    for o in (soft, bars, stage):                                            # with motion blur on, only the camera and the target blur:
+    for o in (soft, bars, noir, stage):                                      # with motion blur on, only the camera and the target blur:
         if hasattr(o, "cycles") and hasattr(o.cycles, "use_motion_blur"):    # a wall that turns with the camera would smear
             o.cycles.use_motion_blur = False
-    for m in (om, bm, sm):
+    for m in (om, bm, sm, nm):
         set_input(m, input_id(m.node_group, "Size"), size)
         set_input(m, input_id(m.node_group, "Start Frame"), scene.frame_start)
     if light_only_target:
-        for light in (soft, bars):                                           # one list each: the white look adds the backdrop to the softbox's
+        for light in (soft, bars, noir):                                     # one list each: the white look adds the backdrop to the softbox's
             receivers = bpy.data.collections.new(light.name + " Receivers")  # not linked to the scene: it only lists who gets the light
             for o in family(target):
                 if not o.get(TAG) and o.type not in {'EMPTY', 'LIGHT', 'CAMERA'}:
@@ -1173,7 +1396,7 @@ def create(context, target, light_only_target=True, world=True, camera=True, blo
         add_camera(scene, rig_world, size, coll, tag, lens)
     cam = scene.camera
     if cam is not None:
-        for m in (sm, bm):
+        for m in (sm, bm, nm):
             set_input(m, input_id(m.node_group, "Camera"), cam)
         context.view_layer.update()
         set_angle(target, far_angle(target, cam))                            # a studio that stands still starts behind the target
@@ -1190,7 +1413,7 @@ def create(context, target, light_only_target=True, world=True, camera=True, blo
     if standard:
         scene.view_settings.view_transform = 'Standard'                      # AgX would wash the red glow out to pink
         scene.view_settings.look = 'None'
-    for o in (soft, bars, stage):
+    for o in (soft, bars, noir, stage):
         o.update_tag()
     return bars, stage, size, added_bloom
 

@@ -13,7 +13,9 @@ A shot is a move between two framings, `a` and `b`. A framing says what the came
 A shot also has: seconds, lens, fstop, ease (linear, smooth, out, in), snap (the aim sticks to the surface of the
 target: macros), whip_in and whip_out (what a whip adds at the first and last frames: az, el, roll, zoom, aim),
 sweep (which bar crosses the aim: 'top' or 'side', seconds for its whole run, when in the shot, reverse), soft (the
-softbox: strength factor, then a fade in: seconds before it starts, seconds it takes).
+softbox: strength factor, then a fade in: seconds before it starts, seconds it takes), noir (the light of Studio
+Noir for that shot: a preset of noir.py, with side, strength, halo, height; glide and delay, the shares of the shot
+its glide takes and waits (it starts a little before the cut unless delay says otherwise); set, inputs laid over the preset).
 
 Everything is written for an object whose long side is its length, the camera side being +X of the studio frame and
 the nose +Y; Flip Front and Flip Side turn that round. Distances are shares of the target's size: the same sequence
@@ -24,7 +26,7 @@ import math
 import bpy
 from mathutils import Euler, Quaternion, Vector
 
-from . import core
+from . import core, noir
 
 MARK = "LS "                                                                 # prefix of the timeline markers of a sequence
 PREVIOUS, BLUR = "light_sweep_previous", "light_sweep_blur"
@@ -81,14 +83,48 @@ SHOTS = {
                         a=F((0, 0, 0.42), 90, 1.5, ('L', 1.22)), b=F((0, 0, 0.42), 90, 1.5, ('L', 1.28)),
                         sweep=('side', 1.1, 0.5, False)),
 }
+# Studio Noir: slow pushes, no whips, and a light of its own on every shot
+SHOTS.update({
+    "noir_front": dict(label="Silhouette", seconds=2.7, lens=85, fstop=8.0,
+                       a=F((0, 0, 0.5), 0, 1.5, ('W', 1.5)), b=F((0, 0, 0.5), 0, 1.5, ('W', 1.32)),
+                       noir=dict(preset='SILHOUETTE', glide=0.75, delay=0.0, set={"softbox": {"Softbox": True}}), soft=(0.8, 1.9, 0.7)),
+    "noir_three_quarter": dict(label="Three Quarter", seconds=0.95, lens=50, fstop=5.6,
+                               a=F((0, 0.1, 0.4), 42, 4, ('L', 1.12)), b=F((0, 0.1, 0.4), 38, 4, ('L', 1.06)),
+                               noir=dict(preset='EDGES', set={"noir": {"Contour Left": True, "Contour Right": True, "Contour Strength": 25.0}})),
+    "noir_nose": dict(label="Nose", seconds=1.45, lens=70, fstop=4.0,
+                      a=F((0.2, 0.8, 0.6), 62, 13, ('L', 0.5)), b=F((0.2, 0.8, 0.6), 56, 13, ('L', 0.47)),
+                      noir=dict(preset='VEIL', side='LEFT', strength=1.6)),
+    "noir_rear": dict(label="Rear", seconds=0.95, lens=70, fstop=4.0,
+                      a=F((0.1, -0.95, 0.7), 168, 8, ('W', 1.0)), b=F((0.1, -0.95, 0.7), 162, 8, ('W', 0.95)),
+                      noir=dict(preset='CONTOUR', set={"noir": {"Edge Strength": 120.0}})),
+    "noir_hood": dict(label="Bonnet", seconds=0.75, lens=60, fstop=4.0,
+                      a=F((0.2, 0.7, 0.75), 36, 28, ('W', 0.9)), b=F((0.2, 0.7, 0.75), 31, 28, ('W', 0.86)),
+                      noir=dict(preset='VEIL', side='RIGHT')),
+    "noir_wide": dict(label="Other Side", seconds=0.85, lens=50, fstop=5.6,
+                      a=F((0, 0.1, 0.4), -44, 5, ('L', 1.2)), b=F((0, 0.1, 0.4), -40, 5, ('L', 1.14)),
+                      noir=dict(preset='STUDIO', halo=0.0)),
+    "noir_quarter": dict(label="Front Quarter", seconds=1.65, lens=85, fstop=4.0,
+                         a=F((0.75, 0.85, 0.62), 22, 3, ('W', 0.62)), b=F((0.75, 0.85, 0.62), 18, 3, ('W', 0.58)),
+                         noir=dict(preset='VEIL', set={"stage": {"Wall Glow": noir.HALO}, "noir": {"Contour Right": True}})),
+    "noir_flank": dict(label="Flank Macro", seconds=0.85, lens=100, fstop=2.8, snap=True,
+                       a=F((1.0, 0.1, 0.55), 72, 12, ('L', 0.2), -18), b=F((1.0, 0.1, 0.55), 68, 12, ('L', 0.19), -18),
+                       noir=dict(preset='EDGES', side='LEFT', set={"noir": {"Edge Top": False, "Edge Turn": math.radians(80.0)}})),
+    "noir_profile": dict(label="Profile", seconds=1.45, lens=100, fstop=8.0,
+                         a=F((0, 0, 0.5), 90, 1.5, ('L', 1.3)), b=F((0, 0, 0.5), 90, 1.5, ('L', 1.22)),
+                         noir=dict(preset='SWEEP'), sweep=('side', 1.3, 0.5, False)),
+})
 SEQUENCES = {
+    'NOIR': ("noir_front", "noir_three_quarter", "noir_nose", "noir_rear", "noir_hood", "noir_wide", "noir_quarter", "noir_flank",
+             "noir_profile"),
     'SHOWREEL': ("profile", "wheel_flash", "rear", "badge", "wheel_low", "tail_high", "top", "front_push", "side_slide",
                  "wheel_macro", "rear_orbit", "glass", "front_pull", "profile_end"),
     'SHORT': ("profile", "wheel_low", "front_push", "side_slide", "rear_orbit", "profile_end"),
 }
 # what a sequence changes on the studio, saved to be put back: the wall stands still on the far side of the profile shots
-KEYED = {"bars": ("Start Frame", "Duration", "Reverse", "Smooth", "Bars", "Angle"), "softbox": ("Softbox Strength", "Fade In", "Start Frame"),
-         "stage": ("Angle",)}
+KEYED = {"bars": ("Start Frame", "Duration", "Reverse", "Smooth", "Bars", "Angle", "Top Bar", "Left Bar", "Right Bar", "Rim"),
+         "softbox": ("Softbox Strength", "Fade In", "Start Frame", "Softbox"),
+         "stage": ("Angle", "Wall Glow", "Fade In", "Start Frame", "Grow"),
+         "noir": tuple(noir.BASE["noir"]) + ("Glide", "Start Frame", "Duration", "Loop", "Auto Focus", "Focus", "Follow Camera", "Angle")}
 
 
 # ------------------------------------------------------------------ the move of one shot
@@ -197,7 +233,7 @@ def _blur_holders(scene):
 
 def _aim_studio(target, cam):
     """The backdrop and the rim light turn to the far side of the target, as seen from `cam`."""
-    for part in ("stage", "bars"):
+    for part in ("stage", "bars", "noir"):
         mod = core.part_modifier(target, part)
         if mod:
             core.set_input(mod, core.input_id(mod.node_group, "Camera"), cam)
@@ -218,7 +254,7 @@ def clear(context, target):
             continue
         for curves, fc in _modifier_curves(obj):
             curves.remove(fc)
-        mod = core.sweep_modifier(obj, core.STAGE_GROUP if part == "stage" else core.LIGHTS_GROUP)
+        mod = core.sweep_modifier(obj, core.group_of(part))
         before = obj.get(core.BEFORE)
         if mod and before:
             for name, value in json.loads(before).items():
@@ -332,12 +368,14 @@ def build(context, target, sequence='SHOWREEL', start=None, speed=1.0, flip_fron
     parts = {}
     for part, names in KEYED.items():
         obj = core.part_of(target, part)
-        mod = core.sweep_modifier(obj, core.STAGE_GROUP if part == "stage" else core.LIGHTS_GROUP) if obj else None
+        mod = core.sweep_modifier(obj, core.group_of(part)) if obj else None
         if mod is not None:
-            obj[core.BEFORE] = json.dumps({n: core.get_input(mod, core.input_id(mod.node_group, n)) for n in names})
+            obj[core.BEFORE] = json.dumps({n: _plain(core.get_input(mod, core.input_id(mod.node_group, n))) for n in names})
             parts[part] = (obj, mod)
     if lights:
         _light_keys(parts, plans, dims, fps, speed, front)
+        _noir_keys(parts, plans, dims, front, side)
+        _hold(parts)
     _aim_studio(target, cam)
     core.set_angle(target, math.atan2(-side, 0.0))                           # a wall that stands still: behind the profile shots
     for i, (label, first, _last) in enumerate(cuts):
@@ -356,9 +394,14 @@ def build(context, target, sequence='SHOWREEL', start=None, speed=1.0, flip_fron
     return cam, cuts
 
 
+def _plain(value):
+    """A value of a modifier input as JSON can keep it: vectors as lists."""
+    return list(value) if hasattr(value, "__len__") and not isinstance(value, str) else value
+
+
 def _light_keys(parts, plans, dims, fps, speed, front):
     """Keys the studio at the first frame of every shot: the bar the shot asks for crosses its aim when it says, the
-    softbox comes up when it says. Held keys: nothing drifts between two shots."""
+    softbox comes up when it says."""
     bars, soft = parts.get("bars"), parts.get("softbox")
     if bars:
         overshoot = core.get_input(bars[1], core.input_id(bars[1].node_group, "Overshoot"))
@@ -381,6 +424,34 @@ def _light_keys(parts, plans, dims, fps, speed, front):
             for name, value in (("Softbox Strength", base * factor), ("Fade In", int(round(fade * fps / max(speed, 1e-3)))),
                                 ("Start Frame", int(round(first + delay * fps / max(speed, 1e-3))))):
                 core.key_input(soft[0], soft[1], name, value, first)
+
+
+def _noir_keys(parts, plans, dims, front, side):
+    """Studio Noir, shot by shot: the preset the shot asks for is keyed at its first frame, on the four objects of the
+    studio. Its glide starts with the shot and lasts as long, and its lamps stand round what the shot aims at."""
+    if "noir" not in parts:
+        return
+    for _index, shot, first, count in plans:
+        spec = dict(shot.get("noir") or {})
+        if not spec:
+            continue
+        preset, extra = spec.pop("preset"), spec.pop("set", None)
+        begin = first + round(spec.pop("delay", -0.1) * count)                # by default the lamps are already coming up at the cut
+        frames = max(2, first + round(spec.pop("glide", 1.0) * count) - begin)
+        values = noir.resolve(preset, frames=frames, start=begin, loop=False, extra=extra, **spec)
+        if side * front < 0:                                                 # filmed in a mirror: left and right swap
+            noir.mirror(values)
+        aim = _framing(shot, 0.5)[0]
+        values["noir"].update({"Follow Camera": True, "Auto Focus": False,
+                               "Focus": (aim.x * side / (dims.x * 0.5), aim.y * front / (dims.y * 0.5), aim.z / dims.z)})
+        for part, inputs in values.items():
+            if part in parts:
+                for name, value in inputs.items():
+                    core.key_input(parts[part][0], parts[part][1], name, value, first)
+
+
+def _hold(parts):
+    """Held keys: nothing drifts between two shots."""
     for obj, _mod in parts.values():
         for _curves, fc in _modifier_curves(obj):
             for key in fc.keyframe_points:

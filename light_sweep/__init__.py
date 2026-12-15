@@ -1,20 +1,22 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Light Sweep: a dark cyclorama, a softbox and sweeping light bars around any object, the car studio look, and a whole
-camera sequence to film it: cuts, close-ups, whips, with the light timed to every shot. One click, Geometry Nodes."""
+camera sequence to film it: cuts, close-ups, whips, with the light timed to every shot. Studio Noir adds a mirror
+floor, a white halo and lamps that stand where the camera needs them: outline, edge lines, rims, a veil of light.
+One click, Geometry Nodes."""
 import math
 
 import bpy
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty
 
-from . import core, shots
+from . import core, noir, shots
 
 bl_info = {
     "name": "Light Sweep",
     "author": "Lucas Burdier",
-    "version": (1, 0, 0),
+    "version": (1, 1, 0),
     "blender": (4, 3, 0),
     "location": "View3D > Sidebar > Light Sweep, Object > Light Sweep, right-click menu",
-    "description": "A car studio around any object in one click: black, red or white cyclo, softbox, sweeping light bars, and a camera sequence with cuts and whips. Geometry Nodes",
+    "description": "A car studio around any object in one click: black, red or white cyclo, Studio Noir presets (silhouette, edge lines, rims, veil), sweeping light bars, and a camera sequence. Geometry Nodes",
     "category": "Lighting",
 }
 
@@ -22,10 +24,14 @@ SKIP = {'CAMERA', 'LIGHT', 'SPEAKER', 'LIGHT_PROBE'}
 LOOK_ITEMS = (('BLACK', "Black Studio", "A black studio where one wall glows red and nothing moves: from the other sides the "
                                          "object stands in the dark"),
               ('RED', "Red Studio", "A red glow that stays behind the object whatever the camera does, drifting and breathing"),
-              ('WHITE', "White Cyclo", "A white backdrop lit by the softbox, with the real shadow of the object"))
+              ('WHITE', "White Cyclo", "A white backdrop lit by the softbox, with the real shadow of the object"),
+              ('NOIR', "Studio Noir", "Almost no colour: a mirror floor, a white halo behind the object, and lamps that stand "
+                                      "where the camera needs them. Pick a preset under it"))
 SEQUENCE_ITEMS = (('SHOWREEL', "Showreel", "Fourteen shots in fourteen seconds: profiles, quick close-ups, a slow push on the nose "
                                            "that whips into a travelling along the side, macros, a pull back"),
-                  ('SHORT', "Short", "Six shots in eight seconds: profile, wheel, push on the nose, side, rear, profile"))
+                  ('SHORT', "Short", "Six shots in eight seconds: profile, wheel, push on the nose, side, rear, profile"),
+                  ('NOIR', "Noir", "Nine slow shots in twelve seconds, each with its own Studio Noir light: the outline in front of "
+                                   "the halo, edge lines, a veil over the bonnet, rims, a bar along the profile"))
 
 
 def target_in(context):
@@ -72,7 +78,7 @@ class LIGHTSWEEP_OT_add(bpy.types.Operator):
         except ValueError as err:
             self.report({'ERROR'}, str(err))
             return {'CANCELLED'}
-        core.apply_look(target, self.look)
+        noir.set_look(context, target, self.look)
         note = "" if bloom or not self.bloom else " (compositor already in use: no bloom added)"
         self.report({'INFO'}, f"Light Sweep on {target.name}, {size.y:.2f} long{note}")
         return {'FINISHED'}
@@ -81,7 +87,7 @@ class LIGHTSWEEP_OT_add(bpy.types.Operator):
 class LIGHTSWEEP_OT_look(bpy.types.Operator):
     bl_idname = "light_sweep.look"
     bl_label = "Look"
-    bl_description = "Switch the backdrop of this object's studio: black studio, red studio or white cyclo"
+    bl_description = "Switch the look of this object's studio: black studio, red studio, white cyclo or Studio Noir"
     bl_options = {'REGISTER', 'UNDO'}
 
     look: EnumProperty(name="Look", items=LOOK_ITEMS, default='BLACK')
@@ -92,7 +98,44 @@ class LIGHTSWEEP_OT_look(bpy.types.Operator):
         return t is not None and core.rigs_of(t)
 
     def execute(self, context):
-        core.apply_look(target_in(context), self.look)
+        noir.set_look(context, target_in(context), self.look)
+        return {'FINISHED'}
+
+
+class LIGHTSWEEP_OT_noir(bpy.types.Operator):
+    bl_idname = "light_sweep.noir"
+    bl_label = "Studio Noir"
+    bl_description = ("Light the object with a Studio Noir preset: a black outline in front of a halo, lines of light along its "
+                      "edges, rims round it, a veil that wipes over it. The lamps stand round what the camera looks at and "
+                      "follow it; neither the camera nor the mirror floor sees them")
+    bl_options = {'REGISTER', 'UNDO'}
+
+    preset: EnumProperty(name="Preset", items=noir.ITEMS, default='STUDIO')
+    strength: FloatProperty(name="Strength", default=1.0, min=0.0, soft_max=4.0, description="Scales the lamps")
+    halo: FloatProperty(name="Halo", default=1.0, min=0.0, soft_max=4.0, description="Scales the halo behind the object")
+    side: EnumProperty(name="Side", items=noir.SIDES, default='BOTH')
+    height: FloatProperty(name="Height", default=1.0, min=0.0, soft_max=3.0, description="Scales how high the lamps stand")
+    frames: IntProperty(name="Glide Frames", default=36, min=2, soft_max=240,
+                        description="Frames the lamps take to slide and come up, and the halo of Silhouette to grow: lower is faster")
+    start: IntProperty(name="Start Frame", default=1, description="Frame where the glide starts")
+    loop: BoolProperty(name="Loop", default=True, description="The glide starts again when it is over")
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == 'OBJECT' and target_in(context) is not None
+
+    def invoke(self, context, _event):
+        self.start = context.scene.frame_start
+        return self.execute(context)
+
+    def execute(self, context):
+        try:
+            noir.apply(context, target_in(context), self.preset, strength=self.strength, halo=self.halo, side=self.side,
+                       height=self.height, frames=self.frames, start=self.start, loop=self.loop)
+        except ValueError as err:
+            self.report({'ERROR'}, str(err))
+            return {'CANCELLED'}
+        context.scene.frame_set(context.scene.frame_current)
         return {'FINISHED'}
 
 
@@ -148,6 +191,8 @@ class LIGHTSWEEP_OT_shots(bpy.types.Operator):
 
     def execute(self, context):
         try:
+            if self.sequence == 'NOIR' and core.look_of(target_in(context)) != 'NOIR':
+                noir.apply(context, target_in(context), 'STUDIO', start=self.start)   # its shots are lit by Studio Noir
             _cam, cuts = shots.build(context, target_in(context), self.sequence, self.start, self.speed, self.flip_front, self.flip_side,
                                      self.handheld, self.dof, self.motion_blur, self.lights, self.set_range)
         except ValueError as err:
@@ -270,11 +315,23 @@ class LIGHTSWEEP_OT_remove(bpy.types.Operator):
         return {'FINISHED'}
 
 
-STAGE_UI = (("Backdrop", None), ("Color", None), ("Paint", None), ("Wall Glow", None), ("Glow Size", None), ("Glow Height", None),
+STAGE_UI = (("Backdrop", None), ("Color", None), ("Paint", None), ("Wall Glow", None), ("Glow Size", None), ("Glow Falloff", None), ("Glow Height", None),
             ("Glow Offset", None), ("Floor Glow", None),
-            ("Floor Glow Size", None), ("Contact Shadow", None), ("Roughness", None), ("Distance", None), ("Wall Height", None),
+            ("Floor Glow Size", None), ("Contact Shadow", None), ("Roughness", "Floor Roughness"), ("Wall Roughness", None), ("Wall Sheen", None),
+            ("Distance", None), ("Wall Height", None),
             ("Curve", None), ("Width", None), ("Front", None), ("Follow Camera", None), ("Angle", None), ("Camera", None))
-MOTION_UI = (("Glow Motion", None), ("Swing", None), ("Swing Frames", None), ("Pulse", None), ("Fade In", None), ("Start Frame", "Fade In Start"))
+MOTION_UI = (("Glow Motion", None), ("Swing", None), ("Swing Frames", None), ("Pulse", None), ("Fade In", None), ("Start Frame", "Fade In Start"),
+             ("Grow", None))
+NOIR_UI = (("Strength", None), ("Color", None), ("Follow Camera", None), ("Angle", None), ("Auto Focus", None), ("Focus", None))
+CONTOUR_UI = (("Contour Left", "Left"), ("Contour Right", "Right"), ("Contour Strength", "Strength"), ("Contour Width", "Width"),
+              ("Contour Size", "Size"), ("Contour Height", "Height"), ("Contour Spread", "Spread"), ("Contour Back", "Back"),
+              ("Contour Glide", "Glide"))
+EDGE_UI = (("Edge Left", "Left"), ("Edge Right", "Right"), ("Edge Top", "Top"), ("Edge Strength", "Strength"), ("Edge Thickness", "Thickness"),
+           ("Edge Length", "Length"), ("Edge Height", "Height"), ("Edge Distance", "Distance"), ("Edge Turn", "Turn"), ("Edge Glide", "Glide"),
+           ("Top Height", None), ("Top Glide", None))
+VEIL_UI = (("Veil", None), ("Veil Strength", "Strength"), ("Veil Side", "Side"), ("Veil Size", "Size"), ("Veil Height", "Height"),
+           ("Veil Back", "Back"), ("Veil Glide", "Glide"))
+GLIDE_UI = (("Glide", None), ("Position", None), ("Start Frame", None), ("Duration", "Frames per Glide"), ("Loop", None), ("Rise", None))
 RIM_UI = (("Rim", None), ("Rim Color", "Color"), ("Rim Strength", "Strength"), ("Follow Camera", None), ("Angle", None))
 SOFTBOX_UI = (("Softbox", None), ("Softbox Strength", "Strength"), ("Softbox Width", "Width"), ("Softbox Length", "Length"),
               ("Softbox Height", "Height"), ("Color", None), ("Fade In", None), ("Start Frame", "Fade In Start"))
@@ -316,10 +373,16 @@ class LIGHTSWEEP_PT_panel(bpy.types.Panel):
         row = layout.row(align=True)
         row.operator("light_sweep.refit", icon='FULLSCREEN_ENTER')
         row.operator("light_sweep.remove", icon='X')
-        row = layout.row(align=True)
+        look = core.look_of(target)
+        grid = layout.grid_flow(row_major=True, columns=2, even_columns=True, align=True)
         for key, text, _tip in LOOK_ITEMS:
-            row.operator("light_sweep.look", text=text).look = key
+            grid.operator("light_sweep.look", text=text, depress=look == key).look = key
         layout.operator("light_sweep.aim", icon='ORIENTATION_VIEW')
+        box = layout.box()                                                   # the presets of Studio Noir
+        box.label(text="Studio Noir", icon='LIGHT_SPOT')
+        grid = box.grid_flow(row_major=True, columns=3, even_columns=True, align=True)
+        for key, text, _tip in noir.ITEMS:
+            grid.operator("light_sweep.noir", text=text).preset = key
         row = layout.row(align=True)
         row.scale_y = 1.3
         row.operator("light_sweep.shots", icon='SEQUENCE')
@@ -330,7 +393,11 @@ class LIGHTSWEEP_PT_panel(bpy.types.Panel):
         layout.use_property_split = True
         layout.use_property_decorate = False
         stage, soft, bars = (core.part_modifier(target, part) for part in ("stage", "softbox", "bars"))
-        for mod, title, icon, names in ((stage, "Backdrop", 'WORLD', STAGE_UI), (stage, "Glow Motion", 'MOD_WAVE', MOTION_UI),
+        lamps = core.part_modifier(target, "noir") if look == 'NOIR' else None  # the lamps of Studio Noir, when it is the look
+        for mod, title, icon, names in ((lamps, "Noir Lamps", 'LIGHT_SPOT', NOIR_UI), (lamps, "Contour", 'MOD_OUTLINE', CONTOUR_UI),
+                                        (lamps, "Edges", 'IPO_LINEAR', EDGE_UI), (lamps, "Veil", 'LIGHT_AREA', VEIL_UI),
+                                        (lamps, "Glide", 'MOD_TIME', GLIDE_UI),
+                                        (stage, "Backdrop", 'WORLD', STAGE_UI), (stage, "Glow Motion", 'MOD_WAVE', MOTION_UI),
                                         (soft, "Softbox", 'LIGHT_AREA', SOFTBOX_UI),
                                         (bars, "Bars", 'ALIGN_JUSTIFY', BARS_UI), (bars, "Sweep", 'MOD_TIME', SWEEP_UI),
                                         (bars, "Rim Light", 'LIGHT_SPOT', RIM_UI)):
@@ -345,7 +412,7 @@ def menu(self, _context):
     self.layout.operator("light_sweep.add", icon='LIGHT_AREA')
 
 
-CLASSES = (LIGHTSWEEP_OT_add, LIGHTSWEEP_OT_look, LIGHTSWEEP_OT_aim, LIGHTSWEEP_OT_shots, LIGHTSWEEP_OT_shots_clear, LIGHTSWEEP_OT_camera_move,
+CLASSES = (LIGHTSWEEP_OT_add, LIGHTSWEEP_OT_look, LIGHTSWEEP_OT_noir, LIGHTSWEEP_OT_aim, LIGHTSWEEP_OT_shots, LIGHTSWEEP_OT_shots_clear, LIGHTSWEEP_OT_camera_move,
            LIGHTSWEEP_OT_camera_stop, LIGHTSWEEP_OT_refit,
            LIGHTSWEEP_OT_remove, LIGHTSWEEP_PT_panel)
 
